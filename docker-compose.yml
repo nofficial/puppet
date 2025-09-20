@@ -1,0 +1,25 @@
+version: '3.8'
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      - NODE_ENV=development
+      - HEADLESS=true
+      - SLOW_MO=0
+      - TIMEOUT=30000
+    volumes:
+      - .:/usr/src/app
+      - /usr/src/app/node_modules
+    # Uncomment the following lines if you need to expose ports
+    # ports:
+    #   - "3000:3000"
+    # Uncomment the following if you need to run in development mode
+    # command: npm run dev
+    # Uncomment the following if you need to debug
+    # command: npm run debug
+    # ports:
+    #   - "9229:9229" # For debugging
+    #   - "35729:35729" # For live reload

@@ -1,0 +1,12 @@
+{
+  "watch": [
+    "src"
+  ],
+  "ext": "js,json",
+  "ignore": [
+    "screenshots/**",
+    "downloads/**",
+    "node_modules/**"
+  ],
+  "delay": "200ms"
+}
