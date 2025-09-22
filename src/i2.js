@@ -17,6 +17,8 @@ function resolveUrl(base, relative) {
   }
 }
 
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
 async function downloadBinary(url, headers = {}, dest) {
   const res = await axios.get(url, { headers, responseType: 'stream', timeout: 60000 });
   return new Promise((resolve, reject) => {
@@ -25,6 +27,32 @@ async function downloadBinary(url, headers = {}, dest) {
     ws.on('finish', () => resolve());
     ws.on('error', reject);
   });
+}
+
+async function downloadBinaryWithRetry(url, headers = {}, dest, retries = 3) {
+  let attempt = 0;
+  while (true) {
+    try {
+      await downloadBinary(url, headers, dest);
+      return;
+    } catch (err) {
+      attempt++;
+      if (attempt > retries) throw err;
+      const status = err && err.response && err.response.status;
+      const backoff = Math.min(2000 * Math.pow(2, attempt - 1), 8000);
+      // Backoff on transient/network or rate limit errors
+      if (status === 429 || status === 502 || status === 503 || status === 504 || !status) {
+        await sleep(backoff);
+        continue;
+      }
+      // For 403/404, still retry a couple of times in case of edge CDN issues
+      if (status === 403 || status === 404) {
+        await sleep(backoff);
+        continue;
+      }
+      throw err;
+    }
+  }
 }
 
 async function fetchTextWithHeaders(url, headers = {}) {
@@ -159,17 +187,28 @@ async function downloadJWToFile(pageUrl, outFile, options = {}) {
 
     const segmentUrls = manifest.segments.map(s => resolveUrl(baseUrl, s.uri));
 
-    // Download segments sequentially
-    const segPaths = [];
-    for (let i = 0; i < segmentUrls.length; i++) {
-      const segUrl = segmentUrls[i];
-      const ext = path.extname(segUrl.split('?')[0]) || '.ts';
-      const fname = String(i).padStart(5, '0') + ext;
-      const dest = path.join(tmpDir, fname);
-      if (options.onProgress) options.onProgress({ type: 'segment', index: i + 1, total: segmentUrls.length });
-      await downloadBinary(segUrl, headers, dest);
-      segPaths.push(dest);
+    // Download segments with controlled concurrency
+    const total = segmentUrls.length;
+    const concurrency = Math.max(1, Math.min((options.concurrency || 4), 8));
+    const segPaths = new Array(total);
+    let nextIndex = 0;
+
+    async function worker() {
+      while (true) {
+        const i = nextIndex++;
+        if (i >= total) break;
+        const segUrl = segmentUrls[i];
+        const ext = path.extname(segUrl.split('?')[0]) || '.ts';
+        const fname = String(i).padStart(5, '0') + ext;
+        const dest = path.join(tmpDir, fname);
+        await downloadBinaryWithRetry(segUrl, headers, dest);
+        segPaths[i] = dest;
+        if (options.onProgress) options.onProgress({ type: 'segment', index: i + 1, total });
+      }
     }
+
+    const workers = Array.from({ length: concurrency }, () => worker());
+    await Promise.all(workers);
 
     // Concat with ffmpeg
     const listFile = path.join(tmpDir, 'files.txt');
@@ -198,7 +237,7 @@ if (require.main === module) {
 
   (async () => {
     try {
-      const res = await downloadJWToFile('https://luluvid.com/1l73q0jbe25q', `myclip${Date.now()}.mp4`, {
+      const res = await downloadJWToFile('https://luluvid.com/2kj7kao8fwqk', `myclip${Date.now()}.mp4`, {
         onProgress: (e) => {
           if (e.type === 'segment') {
             console.log(`Downloading segment ${e.index}/${e.total}`);

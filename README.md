@@ -8,6 +8,7 @@ A Node.js project using Puppeteer for web automation tasks.
 - npm or yarn
 - Docker (optional, for containerized deployment)
 - Google Chrome or Chromium (for local development)
+ - Postgres 13+ (local or Docker) if you want to persist data
 
 ## Installation
 
@@ -20,6 +21,7 @@ A Node.js project using Puppeteer for web automation tasks.
    ```bash
    cp .env.example .env
    ```
+   - Ensure `DATABASE_URL` is set, e.g. `postgres://postgres:postgres@localhost:5432/puppeteer_demo`
 
 ## Usage
 
@@ -63,6 +65,7 @@ docker-compose down
 - `HEADLESS`: Run browser in headless mode (true/false)
 - `SLOW_MO`: Slow down Puppeteer operations by milliseconds (for debugging)
 - `TIMEOUT`: Default timeout in milliseconds for page operations
+ - `DATABASE_URL`: Postgres connection URL used by Drizzle ORM
 
 ## Project Structure
 
@@ -80,6 +83,76 @@ docker-compose down
 ├── Dockerfile           # Docker configuration
 └── package.json         # Project dependencies and scripts
 ```
+
+## Database (Postgres + Drizzle)
+
+You can run Postgres locally or via Docker. Example Docker command:
+
+```bash
+docker run --name puppeteer-demo-db -e POSTGRES_PASSWORD=postgres -e POSTGRES_USER=postgres -e POSTGRES_DB=puppeteer_demo -p 5432:5432 -d postgres:16
+```
+
+Set your `.env` `DATABASE_URL` accordingly, e.g.:
+
+```
+DATABASE_URL=postgres://postgres:postgres@localhost:5432/puppeteer_demo
+```
+
+### Drizzle setup
+
+Generate migrations from the schema:
+
+```bash
+npm run db:generate
+```
+
+Apply the migrations to your database (choose one):
+
+```bash
+# Using Drizzle Kit
+npm run db:migrate
+
+# Or using the Node migrator
+npm run db:migrate:node
+```
+
+Launch the Drizzle Studio (optional):
+
+```bash
+npm run db:studio
+```
+
+## Running the extractor
+
+Once the database is ready, run the extractor which will crawl categories, subcategories, video pages and persist them, and also collect provider links for each video page:
+
+```bash
+npm run start:extract
+```
+
+## Scheduler (hourly extract and download)
+
+Start the scheduler to run two cron jobs:
+
+- Extract: runs at the top of every hour (cron: `0 * * * *`)
+- Download worker: runs 10 minutes after every hour (cron: `10 * * * *`)
+
+```bash
+npm run start:scheduler
+```
+
+Manual download worker run:
+
+```bash
+npm run run:download
+```
+
+Configuration via `.env`:
+
+- `TZ` timezone for cron (default `UTC`)
+- `DOWNLOAD_BATCH_SIZE` number of video parts to claim per run (default 5)
+- `DOWNLOAD_CONCURRENCY` segments concurrency per video (default 4)
+- `CATEGORY_LIMIT` optional limit on categories processed by extractor
 
 ## Debugging
 
