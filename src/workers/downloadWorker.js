@@ -3,6 +3,7 @@ require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
 const pLimit = require('p-limit').default;
+const puppeteer = require('puppeteer');
 const { sql, eq } = require('drizzle-orm');
 const { db, pool } = require('../db/client');
 const { downloadJWToFile } = require('../i2');
@@ -52,10 +53,11 @@ async function markFailed(id, message) {
     .where(eq(videoParts.id, id));
 }
 
-async function processItem(item, outDir) {
+async function processItem(item, outDir, browser) {
   const outFile = path.join(outDir, `vpart_${item.id}_${Date.now()}.mp4`);
   try {
     await downloadJWToFile(item.url, outFile, {
+      browser,
       concurrency: parseInt(process.env.DOWNLOAD_CONCURRENCY || '4', 10),
       onProgress: (e) => {
         if (e.type === 'segment') {
@@ -74,7 +76,7 @@ async function processItem(item, outDir) {
 }
 
 async function main() {
-  const batchSize = parseInt(process.env.DOWNLOAD_BATCH_SIZE || '1', 10);
+  const batchSize = parseInt(process.env.DOWNLOAD_BATCH_SIZE || '10', 10);
   const concurrency = Math.max(1, Math.min(parseInt(process.env.DOWNLOAD_CONCURRENCY || '2', 10), 8));
 
   const outDir = downloadsDir();
@@ -86,8 +88,36 @@ async function main() {
     return;
   }
 
-  const limit = pLimit(concurrency);
-  await Promise.all(items.map((it) => limit(() => processItem(it, outDir))));
+  let browser;
+  try {
+    // Prefer system Chrome channel; fall back to bundled Chromium
+    try {
+      browser = await puppeteer.launch({ headless: true, channel: 'chrome', protocolTimeout: 120000, args: [
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--disable-blink-features=AutomationControlled',
+        '--disable-gpu',
+        '--no-sandbox',
+        '--disable-setuid-sandbox',
+      ]});
+    } catch (_) {
+      browser = await puppeteer.launch({ headless: true, protocolTimeout: 120000, args: [
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--disable-blink-features=AutomationControlled',
+        '--disable-gpu',
+        '--no-sandbox',
+        '--disable-setuid-sandbox',
+      ]});
+    }
+
+    const limit = pLimit(concurrency);
+    await Promise.all(items.map((it) => limit(() => processItem(it, outDir, browser))));
+  } finally {
+    if (browser) {
+      try { await browser.close(); } catch (_) {}
+    }
+  }
 }
 
 if (require.main === module) {

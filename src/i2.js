@@ -111,34 +111,57 @@ async function extractM3u8FromJW(page) {
 async function launchBrowserHeadless() {
   // Prefer system Chrome channel for stability; fall back to bundled Chromium
   try {
-    return await puppeteer.launch({ headless: true, channel: 'chrome', protocolTimeout: 60000, args: [
+    return await puppeteer.launch({ headless: 'new', channel: 'chrome', protocolTimeout: 120000, args: [
       '--no-first-run',
       '--no-default-browser-check',
       '--disable-blink-features=AutomationControlled',
+      '--disable-gpu',
+      '--no-sandbox',
+      '--disable-setuid-sandbox',
     ]});
   } catch (_) {
-    return await puppeteer.launch({ headless: true, protocolTimeout: 60000, args: [
+    return await puppeteer.launch({ headless: 'new', protocolTimeout: 120000, args: [
       '--no-first-run',
       '--no-default-browser-check',
       '--disable-blink-features=AutomationControlled',
+      '--disable-gpu',
+      '--no-sandbox',
+      '--disable-setuid-sandbox',
     ]});
   }
 }
 
 async function downloadJWToFile(pageUrl, outFile, options = {}) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hls-simple-'));
-  let browser;
+  let browser = options.browser;
+  let page = options.page;
+  let createdBrowser = false;
+  let createdPage = false;
   try {
-    browser = await launchBrowserHeadless();
-    const page = await browser.newPage();
+    if (!browser && !page) {
+      browser = await launchBrowserHeadless();
+      createdBrowser = true;
+    }
+    if (!page) {
+      page = await browser.newPage();
+      createdPage = true;
+    }
 
     // Set a realistic UA for both page and requests
-    let ua = await browser.userAgent().catch(() => 'Mozilla/5.0 (Macintosh; Intel Mac OS X 13_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36');
-    ua = ua.replace('HeadlessChrome', 'Chrome');
-    await page.setUserAgent(ua);
-    await page.setExtraHTTPHeaders({ 'Accept-Language': 'en-US,en;q=0.9' });
-    page.setDefaultNavigationTimeout(60000);
-    page.setDefaultTimeout(60000);
+    let ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 13_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+    try {
+      const b = page.browser ? page.browser() : browser;
+      if (b && typeof b.userAgent === 'function') {
+        ua = await b.userAgent();
+        ua = ua.replace('HeadlessChrome', 'Chrome');
+      }
+    } catch (_) {}
+    if (createdPage) {
+      await page.setUserAgent(ua);
+      await page.setExtraHTTPHeaders({ 'Accept-Language': 'en-US,en;q=0.9' });
+      page.setDefaultNavigationTimeout(60000);
+      page.setDefaultTimeout(60000);
+    }
 
     await page.goto(pageUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
 
@@ -156,6 +179,10 @@ async function downloadJWToFile(pageUrl, outFile, options = {}) {
 
     // Fetch master manifest text
     const masterText = await fetchTextWithHeaders(jw.file, headers);
+    // Early DRM check to fail fast
+    if (/EXT-X-KEY/i.test(masterText)) {
+      throw new Error('Playlist contains EXT-X-KEY (encrypted). This script does not decrypt DRM.');
+    }
     let parser = new m3u8Parser.Parser();
     parser.push(masterText);
     parser.end();
@@ -219,7 +246,10 @@ async function downloadJWToFile(pageUrl, outFile, options = {}) {
 
     return { output: outFile, segments: segPaths.length };
   } finally {
-    if (browser) {
+    if (createdPage && page) {
+      try { await page.close(); } catch (_) {}
+    }
+    if (createdBrowser && browser) {
       try { await browser.close(); } catch (_) {}
     }
   }
