@@ -18,6 +18,7 @@ function runNodeScript(scriptPath, name, onDone) {
 
 let runningExtract = false;
 let runningDownload = false;
+let runningCleanup = false;
 
 // Run extractor at the top of every hour
 cron.schedule('0 * * * *', () => {
@@ -26,11 +27,11 @@ cron.schedule('0 * * * *', () => {
     return;
   }
   runningExtract = true;
-  runNodeScript(require('path').resolve(__dirname, 'extractLinks.js'), 'extract', () => { runningExtract = false; });
+  // runNodeScript(require('path').resolve(__dirname, 'extractLinks.js'), 'extract', () => { runningExtract = false; });
 }, { timezone: process.env.TZ || 'UTC' });
 
-// Run download worker 10 minutes after every hour
-cron.schedule('10 * * * *', () => {
+// Run every 5 minutes
+cron.schedule('*/1 * * * *', () => {
   if (runningDownload) {
     console.log('[scheduler] Download worker already running, skipping this tick.');
     return;
@@ -39,6 +40,17 @@ cron.schedule('10 * * * *', () => {
   runNodeScript(require('path').resolve(__dirname, 'workers/downloadWorker.js'), 'downloadWorker', () => { runningDownload = false; });
 }, { timezone: process.env.TZ || 'UTC' });
 
+// Daily cleanup at 03:00 (server TZ or TZ env)
+cron.schedule('0 3 * * *', () => {
+  if (runningCleanup) {
+    console.log('[scheduler] Cleanup already running, skipping this tick.');
+    return;
+  }
+  runningCleanup = true;
+  runNodeScript(require('path').resolve(__dirname, 'cleanupDisliked.js'), 'cleanupDisliked', () => { runningCleanup = false; });
+}, { timezone: process.env.TZ || 'UTC' });
+
 console.log('[scheduler] Cron jobs scheduled:');
 console.log('- Extract: 0 * * * *');
-console.log('- Download: 10 * * * *');
+console.log('- Download: */1 * * * *');
+console.log('- Cleanup disliked: 0 3 * * *');

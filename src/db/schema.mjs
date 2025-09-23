@@ -12,6 +12,20 @@ export const categories = pgTable('categories', {
   uq_categories_title: uniqueIndex('uq_categories_title').on(t.title),
 }));
 
+export const reactionEnum = pgEnum('reaction', ['like', 'dislike']);
+
+export const videoReactions = pgTable('video_reactions', {
+  id: serial('id').primaryKey(),
+  videoPartId: integer('video_part_id').notNull().references(() => videoParts.id, { onDelete: 'cascade' }),
+  clientId: varchar('client_id', { length: 128 }).notNull(),
+  reaction: reactionEnum('reaction').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+}, (t) => ({
+  uq_reaction_per_client: uniqueIndex('uq_video_reactions_part_client').on(t.videoPartId, t.clientId),
+  idx_reaction_part: index('idx_video_reactions_part').on(t.videoPartId),
+}));
+
 export const subcategories = pgTable('subcategories', {
   id: serial('id').primaryKey(),
   categoryId: integer('category_id').notNull().references(() => categories.id, { onDelete: 'cascade' }),
@@ -28,8 +42,10 @@ export const videoPages = pgTable('video_pages', {
   title: varchar('title', { length: 512 }).notNull(),
   externalUrl: text('external_url').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
 }, (t) => ({
   uq_video_pages_external_url: uniqueIndex('uq_video_pages_external_url').on(t.externalUrl),
+  idx_video_pages_deleted_at: index('idx_video_pages_deleted_at').on(t.deletedAt),
 }));
 
 export const videoParts = pgTable('video_parts', {

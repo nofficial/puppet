@@ -1,6 +1,22 @@
 # Dependencies
 node_modules/
 
+# Web dependencies
+web/node_modules/
+
+# Web environment variables
+web/.env
+web/.env.local
+
+# Web logs
+web/logs
+
+# Web screenshots and downloads
+web/screenshots/
+web/downloads/
+
+**/.next/
+
 # Environment variables
 .env
 
