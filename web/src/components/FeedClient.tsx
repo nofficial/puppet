@@ -20,6 +20,7 @@ export default function FeedClient({ pages, initialPageIdx = 0, initialPartIdx =
   const [pageIdx, setPageIdx] = useState(initialPageIdx);
   const [partIdx, setPartIdx] = useState(initialPartIdx);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const viewedSetRef = useRef<Set<number>>(new Set());
 
   const current = pages[pageIdx];
   const part = current?.parts?.[partIdx];
@@ -48,6 +49,18 @@ export default function FeedClient({ pages, initialPageIdx = 0, initialPartIdx =
 
   const onLike = useCallback(() => { if (part) sendReaction(part.id, 'like'); }, [part?.id]);
   const onDislike = useCallback(() => { if (part) sendReaction(part.id, 'dislike'); }, [part?.id]);
+
+  const onPartPlay = useCallback(() => {
+    if (!current?.id) return;
+    if (viewedSetRef.current.has(current.id)) return;
+    viewedSetRef.current.add(current.id);
+    // fire and forget
+    fetch('/api/viewed', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pageId: current.id }),
+    }).catch(() => {});
+  }, [current?.id]);
 
   const toggleFullscreen = useCallback(() => {
     const el = containerRef.current;
@@ -95,7 +108,7 @@ export default function FeedClient({ pages, initialPageIdx = 0, initialPartIdx =
     <div className="container" {...handlers}>
       {src ? (
         <div className="videoContainer" ref={containerRef}>
-          <VideoPlayer key={part?.id} src={src} />
+          <VideoPlayer key={part?.id} src={src} onPlay={onPartPlay} />
           <div className="overlay">
             <div />
             <div className="controls flex flex-col gap-2">

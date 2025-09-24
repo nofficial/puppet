@@ -5,12 +5,14 @@ import { useEffect, useRef } from 'react';
 type Props = {
   src: string;
   onHoldSpeed?: number; // playbackRate when holding
+  onPlay?: () => void;
 };
 
-export default function VideoPlayer({ src, onHoldSpeed = 2 }: Props) {
+export default function VideoPlayer({ src, onHoldSpeed = 2, onPlay }: Props) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const playerRef = useRef<videojs.Player | null>(null);
+  const playerRef = useRef<any | null>(null);
   const holdRef = useRef(false);
+  const playedOnceRef = useRef(false);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -37,8 +39,15 @@ export default function VideoPlayer({ src, onHoldSpeed = 2 }: Props) {
           // eslint-disable-next-line no-console
           console.warn('[video] error', playerRef.current?.error());
         });
+        playerRef.current.on('playing', () => {
+          if (!playedOnceRef.current) playedOnceRef.current = true;
+          onPlay?.();
+        });
         playerRef.current.ready(() => {
-          playerRef.current?.play().catch(() => {});
+          playerRef.current?.play().then(() => {
+            // Fire onPlay on first ready->play for some browsers
+            if (!playedOnceRef.current) onPlay?.();
+          }).catch(() => {});
         });
       };
       requestAnimationFrame(init);
@@ -65,7 +74,8 @@ export default function VideoPlayer({ src, onHoldSpeed = 2 }: Props) {
       // update source
       playerRef.current.src({ src, type: 'video/mp4' });
       if (!holdRef.current) playerRef.current.playbackRate(1);
-      playerRef.current.play().catch(() => {});
+      playedOnceRef.current = false;
+      playerRef.current.play().then(() => { if (!playedOnceRef.current) onPlay?.(); }).catch(() => {});
     }
   }, [src, onHoldSpeed]);
 

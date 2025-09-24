@@ -1,25 +1,53 @@
-version: '3.8'
+version: '3.9'
 
 services:
+  db:
+    image: postgres:15
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: puppeteer_demo
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+
   app:
     build:
       context: .
       dockerfile: Dockerfile
+    restart: unless-stopped
     environment:
-      - NODE_ENV=development
-      - HEADLESS=true
-      - SLOW_MO=0
-      - TIMEOUT=30000
+      NODE_ENV: production
+      HEADLESS: 'true'
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/puppeteer_demo
+      MEDIA_ROOT: /media
+      TZ: UTC
+    command: sh -c "npm run db:migrate:node && npm run start:scheduler"
     volumes:
-      - .:/usr/src/app
-      - /usr/src/app/node_modules
-    # Uncomment the following lines if you need to expose ports
-    # ports:
-    #   - "3000:3000"
-    # Uncomment the following if you need to run in development mode
-    # command: npm run dev
-    # Uncomment the following if you need to debug
-    # command: npm run debug
-    # ports:
-    #   - "9229:9229" # For debugging
-    #   - "35729:35729" # For live reload
+      - media:/media
+    depends_on:
+      - db
+
+  web:
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/puppeteer_demo
+      MEDIA_ROOT: /media
+      JOBS_SECRET: ${JOBS_SECRET:-}
+      TZ: UTC
+    ports:
+      - "3000:3000"
+    volumes:
+      - media:/media
+    depends_on:
+      - db
+
+volumes:
+  pgdata:
+  media:

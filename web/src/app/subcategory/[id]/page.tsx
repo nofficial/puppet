@@ -11,7 +11,7 @@ export default async function SubcategoryFeedPage({ params, searchParams }: Para
     .select()
     .from(videoPages)
     .where(and(eq(videoPages.subcategoryId, subId), isNull(videoPages.deletedAt)))
-    .orderBy(asc(videoPages.createdAt));
+    .orderBy(asc(videoPages.viewed), asc(videoPages.createdAt));
 
   const result: { id: number; title: string; parts: { id: number; downloadedPath: string }[] }[] = [];
   for (const p of pages) {

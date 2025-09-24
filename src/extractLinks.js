@@ -4,10 +4,11 @@ const os = require('os');
 const path = require('path');
 const puppeteer = require('puppeteer');
 const { db, pool } = require('./db/client');
+const { eq } = require('drizzle-orm');
 
 async function launchHeadful() {
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pptr-profile-'));
-  const headless = String(process.env.HEADLESS || 'true').toLowerCase() !== 'false';
+  const headless = String(process.env.HEADLESS || 'false').toLowerCase() !== 'false';
   try {
     return await puppeteer.launch({
       headless,
@@ -122,7 +123,8 @@ function getProviderFromUrl(u) {
 async function main() {
   const args = {
     url: 'https://mmsdose.live/',
-  }
+  };
+  const SUBCATEGORY_PAGE = parseInt(process.env.SUBCATEGORY_PAGE || '1', 10);
     
 
   // Load schema (ESM) and define DB helpers
@@ -144,12 +146,17 @@ async function main() {
     return rows[0] && rows[0].id;
   }
 
-  async function upsertVideoPage(subcategoryId, title, externalUrl) {
+  async function upsertVideoPage(subcategoryId, title, externalUrl, pageNumber) {
     const rows = await db.insert(videoPages)
-      .values({ subcategoryId, title, externalUrl })
-      .onConflictDoUpdate({ target: videoPages.externalUrl, set: { subcategoryId, title } })
+      .values({ subcategoryId, title, externalUrl, pageNumber })
+      .onConflictDoUpdate({ target: videoPages.externalUrl, set: { subcategoryId, title, pageNumber } })
       .returning({ id: videoPages.id });
     return rows[0] && rows[0].id;
+  }
+
+  async function getIsExtracted(pageId) {
+    const rows = await db.select({ isExtracted: videoPages.isExtracted }).from(videoPages).where(eq(videoPages.id, pageId));
+    return rows.length ? !!rows[0].isExtracted : false;
   }
 
   async function insertVideoParts(videoPageId, urls) {
@@ -172,7 +179,7 @@ async function main() {
 
   // Inject helpers to every frame
   await page.evaluateOnNewDocument(buildHelpers());
-
+  await sleep(1000);
   if (args.url) {
     await page.goto(args.url, { waitUntil: 'domcontentloaded' });
   } else {
@@ -218,11 +225,15 @@ async function main() {
 
   // lets loop through all categories and subcategories and go to each link and extract links
   const allVideoPages = [];
-  const categoryLimit = parseInt(process.env.CATEGORY_LIMIT || '0', 10);
+  const categoryLimit = parseInt(process.env.CATEGORY_LIMIT || '3', 10);
   const catsToProcess = categoryLimit > 0 ? cats.slice(0, categoryLimit) : cats;
   for (let cat of catsToProcess) {
     for (let subCat of cat.subCats) {
-      await page.goto(subCat.link, { waitUntil: 'domcontentloaded' });
+      // Append /page/{page}/ when provided
+      const pageSuffix = SUBCATEGORY_PAGE > 1 ? (subCat.link.endsWith('/') ? `page/${SUBCATEGORY_PAGE}/` : `/page/${SUBCATEGORY_PAGE}/`) : '';
+      const subPageUrl = pageSuffix ? (subCat.link.endsWith('/') ? `${subCat.link}${pageSuffix}` : `${subCat.link}/${pageSuffix}`) : subCat.link;
+
+      await page.goto(subPageUrl, { waitUntil: 'domcontentloaded' });
       await sleep(1000);
       const videoLinks = await page.evaluate(() => {
         const links = [];
@@ -236,8 +247,13 @@ async function main() {
       const subId = subcatIdByUrl.get(subCat.link);
       for (const v of videoLinks) {
         try {
-          const pageId = await upsertVideoPage(subId, v.title, v.link);
-          allVideoPages.push({ ...v, id: pageId });
+          const pageId = await upsertVideoPage(subId, v.title, v.link, SUBCATEGORY_PAGE || 1);
+          // Skip pages already extracted
+          let extracted = false;
+          try { extracted = await getIsExtracted(pageId); } catch (_) {}
+          if (!extracted) {
+            allVideoPages.push({ ...v, id: pageId });
+          }
         } catch (e) {
           console.error('DB error persisting video page', v && v.link, e && (e.message || e));
         }
@@ -266,6 +282,8 @@ async function main() {
     if (Array.isArray(videoUrl) && videoUrl.length) {
       try {
         await insertVideoParts(videoLink.id, videoUrl);
+        // Mark page as extracted
+        await db.update(videoPages).set({ isExtracted: true }).where(eq(videoPages.id, videoLink.id));
       } catch (e) {
         console.error('DB error persisting video parts for page', videoLink && videoLink.link, e && (e.message || e));
       }

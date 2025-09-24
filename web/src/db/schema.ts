@@ -1,4 +1,4 @@
-import { pgTable, serial, varchar, text, integer, timestamp, pgEnum, uniqueIndex, index } from 'drizzle-orm/pg-core';
+import { pgTable, serial, varchar, text, integer, timestamp, pgEnum, uniqueIndex, index, boolean } from 'drizzle-orm/pg-core';
 
 export const providerEnum = pgEnum('provider', ['luluvid', 'streama2z', 'unknown']);
 export const videoPartStatusEnum = pgEnum('video_part_status', ['pending', 'in_progress', 'completed', 'failed']);
@@ -29,9 +29,15 @@ export const videoPages = pgTable('video_pages', {
   externalUrl: text('external_url').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  isExtracted: boolean('is_extracted').notNull().default(false),
+  viewed: boolean('viewed').notNull().default(false),
+  pageNumber: integer('page_number').notNull().default(1),
 }, (t) => ({
   uq_video_pages_external_url: uniqueIndex('uq_video_pages_external_url').on(t.externalUrl),
   idx_video_pages_deleted_at: index('idx_video_pages_deleted_at').on(t.deletedAt),
+  idx_video_pages_is_extracted: index('idx_video_pages_is_extracted').on(t.isExtracted),
+  idx_video_pages_viewed: index('idx_video_pages_viewed').on(t.viewed),
+  idx_video_pages_page_number: index('idx_video_pages_page_number').on(t.pageNumber),
 }));
 
 export const videoParts = pgTable('video_parts', {

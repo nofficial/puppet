@@ -13,7 +13,8 @@ async function ensureDir(dir) {
 }
 
 function downloadsDir() {
-  const dir = path.resolve(process.cwd(), 'downloads');
+  const base = process.env.MEDIA_ROOT ? path.resolve(process.env.MEDIA_ROOT) : process.cwd();
+  const dir = path.resolve(base, 'downloads');
   return dir;
 }
 
@@ -67,7 +68,9 @@ async function processItem(item, outDir, browser) {
         }
       }
     });
-    await markCompleted(item.id, path.relative(process.cwd(), outFile));
+    const base = process.env.MEDIA_ROOT ? path.resolve(process.env.MEDIA_ROOT) : process.cwd();
+    const relPath = path.relative(base, outFile);
+    await markCompleted(item.id, relPath);
     console.log(`[worker] Completed ${item.id} -> ${outFile}`);
   } catch (err) {
     console.error(`[worker] Failed ${item.id}:`, err && (err.stack || err.message || err));
@@ -92,7 +95,7 @@ async function main() {
   try {
     // Prefer system Chrome channel; fall back to bundled Chromium
     try {
-      browser = await puppeteer.launch({ headless: true, channel: 'chrome', protocolTimeout: 120000, args: [
+      browser = await puppeteer.launch({ headless: true, channel: 'chrome', protocolTimeout: 120000, executablePath: process.env.PUPPETEER_EXECUTABLE_PATH, args: [
         '--no-first-run',
         '--no-default-browser-check',
         '--disable-blink-features=AutomationControlled',
@@ -101,7 +104,7 @@ async function main() {
         '--disable-setuid-sandbox',
       ]});
     } catch (_) {
-      browser = await puppeteer.launch({ headless: true, protocolTimeout: 120000, args: [
+      browser = await puppeteer.launch({ headless: true, protocolTimeout: 120000, executablePath: process.env.PUPPETEER_EXECUTABLE_PATH, args: [
         '--no-first-run',
         '--no-default-browser-check',
         '--disable-blink-features=AutomationControlled',
