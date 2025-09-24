@@ -54,7 +54,7 @@ async function markFailed(id, message) {
     .where(eq(videoParts.id, id));
 }
 
-async function processItem(item, outDir, browser) {
+async function processItem(item, outDir, browser, counters) {
   const outFile = path.join(outDir, `vpart_${item.id}_${Date.now()}.mp4`);
   try {
     await downloadJWToFile(item.url, outFile, {
@@ -71,6 +71,10 @@ async function processItem(item, outDir, browser) {
     const base = process.env.MEDIA_ROOT ? path.resolve(process.env.MEDIA_ROOT) : process.cwd();
     const relPath = path.relative(base, outFile);
     await markCompleted(item.id, relPath);
+    if (counters) {
+      counters.downloadedCount += 1;
+      try { console.log(JSON.stringify({ event: 'download/progress', downloadedCount: counters.downloadedCount, total: counters.total })); } catch (_) {}
+    }
     console.log(`[worker] Completed ${item.id} -> ${outFile}`);
   } catch (err) {
     console.error(`[worker] Failed ${item.id}:`, err && (err.stack || err.message || err));
@@ -90,6 +94,9 @@ async function main() {
     console.log('[worker] No pending video parts found.');
     return;
   }
+
+  const counters = { total: items.length, downloadedCount: 0 };
+  try { console.log(JSON.stringify({ event: 'download/start', total: counters.total })); } catch (_) {}
 
   let browser;
   try {
@@ -115,12 +122,14 @@ async function main() {
     }
 
     const limit = pLimit(concurrency);
-    await Promise.all(items.map((it) => limit(() => processItem(it, outDir, browser))));
+    await Promise.all(items.map((it) => limit(() => processItem(it, outDir, browser, counters))));
   } finally {
     if (browser) {
       try { await browser.close(); } catch (_) {}
     }
   }
+
+  try { console.log(JSON.stringify({ event: 'download/done', total: counters.total, downloadedCount: counters.downloadedCount })); } catch (_) {}
 }
 
 if (require.main === module) {

@@ -39,33 +39,58 @@ npm start
 npm run debug
 ```
 
-### Using Docker
+### Using Docker (Full Stack: Postgres + Worker + Web UI)
 
-Build and run the container:
+This repo includes a Docker Compose stack with three services:
+
+- `db`: Postgres 15
+- `app`: the worker/scheduler container (runs migrations on start, then cron jobs)
+- `web`: the Next.js web UI with API routes (streams videos and triggers jobs)
+
+Key environment wiring:
+- Both `app` and `web` use `DATABASE_URL=postgresql://postgres:postgres@db:5432/puppeteer_demo`
+- Both mount a shared volume `media:/media` so downloads are immediately streamable by the web server
+- Optional `JOBS_SECRET` can be set to protect job-trigger API routes
+
+Build and run the stack:
+
 ```bash
-# Build the image
-docker-compose build
-
-# Run the container
-docker-compose up
-
-# Run in detached mode
-docker-compose up -d
-
-# View logs
-docker-compose logs -f
-
-# Stop the container
-docker-compose down
+docker compose up -d --build
 ```
 
-### Environment Variables
+Inspect logs:
 
-- `NODE_ENV`: Environment (development/production)
-- `HEADLESS`: Run browser in headless mode (true/false)
-- `SLOW_MO`: Slow down Puppeteer operations by milliseconds (for debugging)
-- `TIMEOUT`: Default timeout in milliseconds for page operations
- - `DATABASE_URL`: Postgres connection URL used by Drizzle ORM
+```bash
+docker compose logs -f
+```
+
+Stop the stack:
+
+```bash
+docker compose down
+```
+
+Access the web UI:
+
+- http://localhost:3000
+- Home shows links to `Liked`, `Disliked`, and `Admin: Extract`
+
+Admin page (job triggers):
+
+- `/admin/extract` lets you:
+  - Start extraction across all subcategories for a given page number (defaults to 1). The extractor will open `/page/{N}/` for each subcategory when N > 1
+  - Run the download worker immediately (optionally pass batch size and concurrency)
+  - Run daily cleanup immediately (deletes disliked videos from disk and soft-deletes the page)
+
+Job security:
+
+- Set `JOBS_SECRET` in your environment to require a header `x-jobs-secret: <secret>` for `/api/extract`, `/api/jobs/download`, and `/api/jobs/cleanup`
+
+Media storage and streaming:
+
+- The worker writes under `/media/downloads` inside the container; the relative path is stored to DB
+- The web server streams from the same `MEDIA_ROOT` (`/media`), so files appear instantly after download
+- On the host, the `media` volume is managed by Docker (use `docker volume ls/inspect` to locate)
 
 ## Project Structure
 
@@ -130,18 +155,19 @@ Once the database is ready, run the extractor which will crawl categories, subca
 npm run start:extract
 ```
 
-## Scheduler (hourly extract and download)
+## Scheduler (cron jobs)
 
 Start the scheduler to run two cron jobs:
 
-- Extract: runs at the top of every hour (cron: `0 * * * *`)
-- Download worker: runs 10 minutes after every hour (cron: `10 * * * *`)
+- Extract: (currently disabled placeholder in scheduler; extraction can be triggered via Admin UI `/admin/extract`)
+- Download worker: runs every minute (cron: `*/1 * * * *`)
+- Cleanup disliked: runs daily at 03:00 (cron: `0 3 * * *`)
 
 ```bash
 npm run start:scheduler
 ```
 
-Manual download worker run:
+Manual download worker run (local/dev):
 
 ```bash
 npm run run:download
@@ -152,7 +178,8 @@ Configuration via `.env`:
 - `TZ` timezone for cron (default `UTC`)
 - `DOWNLOAD_BATCH_SIZE` number of video parts to claim per run (default 5)
 - `DOWNLOAD_CONCURRENCY` segments concurrency per video (default 4)
-- `CATEGORY_LIMIT` optional limit on categories processed by extractor
+- `CATEGORY_LIMIT` optional limit on categories processed by extractor (defaults to 3 in the extractor for safety; override by env)
+- `MEDIA_ROOT` base path for downloads and streaming (Compose sets `/media`)
 
 ## Debugging
 
@@ -177,9 +204,35 @@ Configuration via `.env`:
 
 ### Docker Deployment
 
-1. Build the Docker image: `docker-compose build`
-2. Run the container: `docker-compose up -d`
-3. View logs: `docker-compose logs -f`
+1. Build and start the stack: `docker compose up -d --build`
+2. View logs: `docker compose logs -f`
+3. Stop: `docker compose down`
+
+## Web UI Development and Scripts (from repo root)
+
+Run Next.js commands without changing directories using root scripts:
+
+```bash
+# install web deps
+npm run web:install
+
+# dev server on http://localhost:3000
+npm run web:dev
+
+# build and start
+npm run web:build
+npm run web:start
+
+# lint
+npm run web:lint
+```
+
+Database migrations (local/dev):
+
+```bash
+npm run db:generate
+npm run db:migrate:node
+```
 
 ## License
 

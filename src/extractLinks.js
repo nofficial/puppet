@@ -146,12 +146,33 @@ async function main() {
     return rows[0] && rows[0].id;
   }
 
+  let newPagesInserted = 0;
+  let pagesToExtract = 0;
+  let extractedCount = 0;
+
   async function upsertVideoPage(subcategoryId, title, externalUrl, pageNumber) {
-    const rows = await db.insert(videoPages)
+    // First try insert; if exists, do nothing and then update fields
+    const inserted = await db.insert(videoPages)
       .values({ subcategoryId, title, externalUrl, pageNumber })
-      .onConflictDoUpdate({ target: videoPages.externalUrl, set: { subcategoryId, title, pageNumber } })
+      .onConflictDoNothing()
       .returning({ id: videoPages.id });
-    return rows[0] && rows[0].id;
+    if (inserted && inserted.length > 0) {
+      newPagesInserted += 1;
+      return inserted[0].id;
+    }
+    // Fetch existing id and update fields
+    const existing = (await db.select({ id: videoPages.id })
+      .from(videoPages)
+      .where(eq(videoPages.externalUrl, externalUrl))
+      .limit(1))[0];
+    if (existing?.id) {
+      await db.update(videoPages)
+        .set({ subcategoryId, title, pageNumber })
+        .where(eq(videoPages.id, existing.id));
+      return existing.id;
+    }
+    // Should not happen, but return undefined to skip
+    return undefined;
   }
 
   async function getIsExtracted(pageId) {
@@ -210,7 +231,7 @@ async function main() {
   // Persist categories and subcategories to DB
   const catIdByTitle = new Map();
   const subcatIdByUrl = new Map();
-  for (const c of cats) {
+  for (const c of cats.slice(0, 2)) {
     try {
       const catId = await upsertCategory(c.title);
       catIdByTitle.set(c.title, catId);
@@ -253,6 +274,9 @@ async function main() {
           try { extracted = await getIsExtracted(pageId); } catch (_) {}
           if (!extracted) {
             allVideoPages.push({ ...v, id: pageId });
+            pagesToExtract += 1;
+            // emit progress for listing phase
+            try { console.log(JSON.stringify({ event: 'extract/progress', phase: 'listing', newPagesInserted, pagesToExtract, extractedCount })); } catch (_) {}
           }
         } catch (e) {
           console.error('DB error persisting video page', v && v.link, e && (e.message || e));
@@ -284,11 +308,14 @@ async function main() {
         await insertVideoParts(videoLink.id, videoUrl);
         // Mark page as extracted
         await db.update(videoPages).set({ isExtracted: true }).where(eq(videoPages.id, videoLink.id));
+        extractedCount += 1;
+        try { console.log(JSON.stringify({ event: 'extract/progress', phase: 'extracting', newPagesInserted, pagesToExtract, extractedCount })); } catch (_) {}
       } catch (e) {
         console.error('DB error persisting video parts for page', videoLink && videoLink.link, e && (e.message || e));
       }
     }
   }
+  try { console.log(JSON.stringify({ event: 'extract/done', newPagesInserted, pagesToExtract, extractedCount })); } catch (_) {}
   
 
   if (args.selector) {

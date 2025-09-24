@@ -1,6 +1,13 @@
 "use client";
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button } from '../../../components/ui/button';
+import { Input } from '../../../components/ui/input';
+import { Card, CardContent, CardHeader, CardTitle } from '../../../components/ui/card';
+import { Badge } from '../../../components/ui/badge';
+import { LogPanel } from '../../../components/ui/log-panel';
+
+type ExtractProgress = { phase?: 'listing' | 'extracting'; newPagesInserted?: number; pagesToExtract?: number; extractedCount?: number };
+type DownloadProgress = { total?: number; downloadedCount?: number };
 
 export default function ExtractAdminPage() {
   const [page, setPage] = useState<number>(1);
@@ -8,6 +15,26 @@ export default function ExtractAdminPage() {
   const [status, setStatus] = useState<string>("");
   const [batchSize, setBatchSize] = useState<number | ''>('');
   const [concurrency, setConcurrency] = useState<number | ''>('');
+
+  // Live progress states
+  const [extract, setExtract] = useState<ExtractProgress>({});
+  const [extractRunning, setExtractRunning] = useState(false);
+  const extractEsRef = useRef<EventSource | null>(null);
+  const [extractJobId, setExtractJobId] = useState<string | null>(null);
+  const [extractLogs, setExtractLogs] = useState<string[]>([]);
+
+  const [download, setDownload] = useState<DownloadProgress>({});
+  const [downloadRunning, setDownloadRunning] = useState(false);
+  const downloadEsRef = useRef<EventSource | null>(null);
+  const [downloadJobId, setDownloadJobId] = useState<string | null>(null);
+  const [downloadLogs, setDownloadLogs] = useState<string[]>([]);
+
+  useEffect(() => {
+    return () => {
+      extractEsRef.current?.close();
+      downloadEsRef.current?.close();
+    };
+  }, []);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -22,6 +49,78 @@ export default function ExtractAdminPage() {
       setStatus(res.ok ? "Started extraction." : `Error: ${data.error || res.status}`);
     } catch (e: any) {
       setStatus(`Request failed: ${e?.message || e}`);
+    }
+  };
+
+  const submitLive = () => {
+    setExtract({});
+    setExtractRunning(true);
+    setStatus('Streaming extract logs…');
+    extractEsRef.current?.close();
+    setExtractLogs([]);
+    const params = new URLSearchParams({ page: String(page) });
+    if (secret) params.set('secret', secret);
+    const es = new EventSource(`/api/extract/stream?${params.toString()}`);
+    extractEsRef.current = es;
+    const onProgress = (e: MessageEvent) => {
+      try {
+        const data = JSON.parse(e.data);
+        if (e.type === 'message') {
+          // handled via addEventListener names below
+        }
+      } catch {}
+    };
+    es.addEventListener('extract/job', (ev: any) => {
+      try { const data = JSON.parse((ev as MessageEvent).data); setExtractJobId(data.jobId || null); } catch {}
+    });
+    es.addEventListener('extract/progress', (ev: any) => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data);
+        setExtract((prev) => ({ ...prev, phase: data.phase, newPagesInserted: data.newPagesInserted, pagesToExtract: data.pagesToExtract, extractedCount: data.extractedCount }));
+      } catch {}
+    });
+    es.addEventListener('extract/done', (ev: any) => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data);
+        setExtract({ phase: 'extracting', newPagesInserted: data.newPagesInserted, pagesToExtract: data.pagesToExtract, extractedCount: data.extractedCount });
+      } catch {}
+    });
+    es.addEventListener('log', (ev: any) => {
+      try { const data = JSON.parse((ev as MessageEvent).data); if (data?.message) setExtractLogs((prev) => [...prev, data.message]); } catch {}
+    });
+    es.addEventListener('extract/exit', (ev: any) => {
+      setExtractRunning(false);
+      setStatus('Extraction finished.');
+      setExtractJobId(null);
+      es.close();
+    });
+    es.addEventListener('extract/error', () => {
+      setExtractRunning(false);
+      setStatus('Extraction error.');
+      setExtractJobId(null);
+      es.close();
+    });
+    es.onmessage = onProgress;
+  };
+
+  const stopExtract = async () => {
+    try {
+      extractEsRef.current?.close();
+      const jobId = extractJobId;
+      setExtractRunning(false);
+      if (jobId) {
+        const res = await fetch('/api/jobs/kill', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...(secret ? { 'x-jobs-secret': secret } : {}) },
+          body: JSON.stringify({ jobId }),
+        });
+        if (!res.ok) throw new Error('Failed to stop job');
+        setStatus('Extraction stopped.');
+      }
+    } catch (e: any) {
+      setStatus(`Stop failed: ${e?.message || e}`);
+    } finally {
+      setExtractJobId(null);
     }
   };
 
@@ -43,6 +142,68 @@ export default function ExtractAdminPage() {
     }
   };
 
+  const runDownloadLive = () => {
+    setDownload({});
+    setDownloadRunning(true);
+    setStatus('Streaming download logs…');
+    downloadEsRef.current?.close();
+    setDownloadLogs([]);
+    const params = new URLSearchParams({});
+    if (batchSize) params.set('batchSize', String(batchSize));
+    if (concurrency) params.set('concurrency', String(concurrency));
+    if (secret) params.set('secret', secret);
+    const es = new EventSource(`/api/jobs/download/stream?${params.toString()}`);
+    downloadEsRef.current = es;
+    es.addEventListener('download/job', (ev: any) => {
+      try { const data = JSON.parse((ev as MessageEvent).data); setDownloadJobId(data.jobId || null); } catch {}
+    });
+    es.addEventListener('download/start', (ev: any) => {
+      try { const data = JSON.parse((ev as MessageEvent).data); setDownload({ total: data.total, downloadedCount: 0 }); } catch {}
+    });
+    es.addEventListener('download/progress', (ev: any) => {
+      try { const data = JSON.parse((ev as MessageEvent).data); setDownload((prev) => ({ total: data.total ?? prev.total, downloadedCount: data.downloadedCount })); } catch {}
+    });
+    es.addEventListener('download/done', (ev: any) => {
+      try { const data = JSON.parse((ev as MessageEvent).data); setDownload({ total: data.total, downloadedCount: data.downloadedCount }); } catch {}
+    });
+    es.addEventListener('log', (ev: any) => {
+      try { const data = JSON.parse((ev as MessageEvent).data); if (data?.message) setDownloadLogs((prev) => [...prev, data.message]); } catch {}
+    });
+    es.addEventListener('download/exit', () => {
+      setDownloadRunning(false);
+      setStatus('Download finished.');
+      setDownloadJobId(null);
+      es.close();
+    });
+    es.addEventListener('download/error', () => {
+      setDownloadRunning(false);
+      setStatus('Download error.');
+      setDownloadJobId(null);
+      es.close();
+    });
+  };
+
+  const stopDownload = async () => {
+    try {
+      downloadEsRef.current?.close();
+      const jobId = downloadJobId;
+      setDownloadRunning(false);
+      if (jobId) {
+        const res = await fetch('/api/jobs/kill', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...(secret ? { 'x-jobs-secret': secret } : {}) },
+          body: JSON.stringify({ jobId }),
+        });
+        if (!res.ok) throw new Error('Failed to stop job');
+        setStatus('Download stopped.');
+      }
+    } catch (e: any) {
+      setStatus(`Stop failed: ${e?.message || e}`);
+    } finally {
+      setDownloadJobId(null);
+    }
+  };
+
   const runCleanup = async () => {
     setStatus('Starting cleanup…');
     try {
@@ -58,37 +219,74 @@ export default function ExtractAdminPage() {
   };
 
   return (
-    <div className="list">
-      <h1>Trigger Extract (All subcategories)</h1>
-      <p className="text-sm text-neutral-300 mb-3">This will iterate all categories and subcategories and open the specified page number (defaults to 1) for each subcategory: /page/{'{page}'}./</p>
-      <form onSubmit={submit} className="space-y-3">
-        <div>
-          <label className="block text-sm mb-1">Page Number</label>
-          <input type="number" min={1} className="w-32 bg-black border border-neutral-700 rounded px-3 py-2" value={page} onChange={e => setPage(parseInt(e.target.value || '1', 10))} />
-        </div>
-        <div>
-          <label className="block text-sm mb-1">Jobs Secret (optional)</label>
-          <input className="w-64 bg-black border border-neutral-700 rounded px-3 py-2" value={secret} onChange={e => setSecret(e.target.value)} />
-        </div>
-        <Button type="submit">Start</Button>
-      </form>
+    <div className="space-y-6">
+      <Card>
+        <CardHeader>
+          <CardTitle>Extractor</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <p className="text-sm text-neutral-300 mb-3">Iterates all categories and subcategories and opens the specified page number (defaults to 1) for each subcategory: /page/{'{page}'}.</p>
+          <form onSubmit={submit} className="space-y-3">
+            <div className="flex items-end gap-4 flex-wrap">
+              <div>
+                <label className="block text-sm mb-1">Page Number</label>
+                <Input type="number" min={1} className="w-32" value={page} onChange={e => setPage(parseInt(e.target.value || '1', 10))} />
+              </div>
+              <div>
+                <label className="block text-sm mb-1">Jobs Secret (optional)</label>
+                <Input className="w-64" value={secret} onChange={e => setSecret(e.target.value)} />
+              </div>
+              <div className="flex gap-2">
+                <Button type="submit">Start</Button>
+                <Button type="button" onClick={submitLive} disabled={extractRunning}>Start (Live)</Button>
+                <Button type="button" onClick={stopExtract} disabled={!extractRunning}>Stop</Button>
+              </div>
+            </div>
+            <div className="mt-3 flex items-center gap-2 text-sm">
+              <Badge>New pages: {extract.newPagesInserted ?? 0}</Badge>
+              <Badge>To extract: {extract.pagesToExtract ?? 0}</Badge>
+              <Badge>Extracted: {extract.extractedCount ?? 0}</Badge>
+              {extractJobId && <Badge>Job: {extractJobId.slice(0, 8)}…</Badge>}
+            </div>
+          </form>
+          <div className="mt-4">
+            <LogPanel title="Extractor Logs" lines={extractLogs} />
+          </div>
+        </CardContent>
+      </Card>
 
-      <div className="mt-8 space-y-3">
-        <h2 className="text-lg font-semibold">Jobs</h2>
-        <div className="flex items-end gap-4 flex-wrap">
-          <div>
-            <label className="block text-sm mb-1">Batch Size (optional)</label>
-            <input type="number" min={1} className="w-32 bg-black border border-neutral-700 rounded px-3 py-2" value={batchSize} onChange={e => setBatchSize(e.target.value ? parseInt(e.target.value, 10) : '')} />
+      <Card>
+        <CardHeader>
+          <CardTitle>Download Worker</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="flex items-end gap-4 flex-wrap">
+            <div>
+              <label className="block text-sm mb-1">Batch Size (optional)</label>
+              <Input type="number" min={1} className="w-32" value={batchSize} onChange={e => setBatchSize(e.target.value ? parseInt(e.target.value, 10) : '')} />
+            </div>
+            <div>
+              <label className="block text-sm mb-1">Concurrency (optional)</label>
+              <Input type="number" min={1} max={8} className="w-32" value={concurrency} onChange={e => setConcurrency(e.target.value ? parseInt(e.target.value, 10) : '')} />
+            </div>
+            <div className="flex gap-2">
+              <Button type="button" onClick={runDownload}>Run Download</Button>
+              <Button type="button" onClick={runDownloadLive} disabled={downloadRunning}>Run Download (Live)</Button>
+              <Button type="button" onClick={stopDownload} disabled={!downloadRunning}>Stop</Button>
+              <Button type="button" onClick={runCleanup}>Run Cleanup</Button>
+            </div>
           </div>
-          <div>
-            <label className="block text-sm mb-1">Concurrency (optional)</label>
-            <input type="number" min={1} max={8} className="w-32 bg-black border border-neutral-700 rounded px-3 py-2" value={concurrency} onChange={e => setConcurrency(e.target.value ? parseInt(e.target.value, 10) : '')} />
+          <div className="mt-3 flex items-center gap-2 text-sm">
+            <Badge>Downloaded: {download.downloadedCount ?? 0} / {download.total ?? 0}</Badge>
+            {downloadJobId && <Badge>Job: {downloadJobId.slice(0, 8)}…</Badge>}
           </div>
-          <Button type="button" onClick={runDownload}>Run Download</Button>
-          <Button type="button" onClick={runCleanup}>Run Cleanup</Button>
-        </div>
-      </div>
-      {status && <p className="mt-3 text-sm text-neutral-300">{status}</p>}
+          <div className="mt-4">
+            <LogPanel title="Download Logs" lines={downloadLogs} />
+          </div>
+        </CardContent>
+      </Card>
+
+      {status && <p className="text-sm text-neutral-300">{status}</p>}
     </div>
   );
 }

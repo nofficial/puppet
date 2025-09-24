@@ -18,7 +18,20 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:migrate:node": "node src/db/runMigrations.js",
-    "db:studio": "drizzle-kit studio"
+    "db:studio": "drizzle-kit studio",
+    "web:install": "npm --prefix web install",
+    "web:dev": "npm --prefix web run dev",
+    "web:build": "npm --prefix web run build",
+    "web:start": "npm --prefix web run start",
+    "web:lint": "npm --prefix web run lint",
+    "compose:up": "docker compose up -d --build",
+    "compose:down": "docker compose down",
+    "compose:logs": "docker compose logs -f",
+    "compose:ps": "docker compose ps",
+    "compose:build": "docker compose build",
+    "compose:restart": "docker compose restart web app",
+    "compose:sh:web": "docker compose exec web sh",
+    "compose:sh:app": "docker compose exec app sh"
   },
   "keywords": [
     "puppeteer",
