@@ -43,7 +43,8 @@ services:
       JOBS_SECRET: ${JOBS_SECRET:-}
       TZ: UTC
     ports:
-      - "3000:3000"
+    # out to 3004
+      - "3000:3004"
     volumes:
       - media:/media
     depends_on:
