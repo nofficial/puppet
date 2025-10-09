@@ -11,7 +11,8 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     ports:
-      - "5432:5432"
+    # out to 5434
+      - "5432:5434"
 
   app:
     build:
@@ -21,7 +22,7 @@ services:
     environment:
       NODE_ENV: production
       HEADLESS: 'true'
-      DATABASE_URL: postgresql://postgres:postgres@db:5432/puppeteer_demo
+      DATABASE_URL: postgresql://postgres:postgres@db:5434/puppeteer_demo
       MEDIA_ROOT: /media
       TZ: UTC
     command: sh -c "npm run db:migrate:node && npm run start:scheduler"
@@ -37,7 +38,7 @@ services:
     restart: unless-stopped
     environment:
       NODE_ENV: production
-      DATABASE_URL: postgresql://postgres:postgres@db:5432/puppeteer_demo
+      DATABASE_URL: postgresql://postgres:postgres@db:5434/puppeteer_demo
       MEDIA_ROOT: /media
       JOBS_SECRET: ${JOBS_SECRET:-}
       TZ: UTC
