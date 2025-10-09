@@ -16,7 +16,6 @@ RUN apt-get update && apt-get install -y wget gnupg ca-certificates curl ffmpeg 
     ARCH=$(dpkg --print-architecture) && \
     if [ "$ARCH" = "arm64" ]; then \
         echo "ARM64 architecture detected - using Chromium instead of Chrome"; \
-        apt-get update; \
         apt-get install -y --no-install-recommends chromium fonts-ipafont-gothic fonts-wqy-zenhei fonts-thai-tlwg fonts-khmeros fonts-kacst fonts-freefont-ttf dbus dbus-x11; \
     else \
         echo "AMD64 architecture detected - using Google Chrome"; \
@@ -26,16 +25,6 @@ RUN apt-get update && apt-get install -y wget gnupg ca-certificates curl ffmpeg 
         apt-get install -y --no-install-recommends google-chrome-stable fonts-ipafont-gothic fonts-wqy-zenhei fonts-thai-tlwg fonts-khmeros fonts-kacst fonts-freefont-ttf dbus dbus-x11; \
     fi && \
     rm -rf /var/lib/apt/lists/*
-
-# Set environment variables based on architecture
-RUN ARCH=$(dpkg --print-architecture) && \
-    if [ "$ARCH" = "arm64" ]; then \
-        echo "export PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium" >> ~/.bashrc && \
-        echo "export BROWSER_TYPE=chromium" >> ~/.bashrc; \
-    else \
-        echo "export PUPPETEER_EXECUTABLE_PATH=/usr/bin/google-chrome-stable" >> ~/.bashrc && \
-        echo "export BROWSER_TYPE=chrome" >> ~/.bashrc; \
-    fi
 
 ENV NODE_ENV=production \
     PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true
@@ -58,10 +47,15 @@ RUN groupadd -r pptruser && useradd -r -g pptruser -G audio,video pptruser \
 # Run everything after as non-privileged user
 USER pptruser
 
-# Set environment variables
-ENV NODE_ENV=production
-ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true
-ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/google-chrome-stable
+# Set environment variables based on architecture
+RUN ARCH=$(dpkg --print-architecture) && \
+    if [ "$ARCH" = "arm64" ]; then \
+        echo "export PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium" >> ~/.bashrc && \
+        echo "export BROWSER_TYPE=chromium" >> ~/.bashrc; \
+    else \
+        echo "export PUPPETEER_EXECUTABLE_PATH=/usr/bin/google-chrome-stable" >> ~/.bashrc && \
+        echo "export BROWSER_TYPE=chrome" >> ~/.bashrc; \
+    fi
 
 # Expose any necessary ports
 # EXPOSE 3000
