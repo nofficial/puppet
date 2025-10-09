@@ -44,16 +44,25 @@ export async function GET(req: NextRequest) {
   } as NodeJS.ProcessEnv;
 
   const encoder = new TextEncoder();
-
   let child: import('child_process').ChildProcess | null = null;
   let jobId: string | null = null;
 
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
-      child = spawn(cmd, args, { cwd: repoRoot, env });
+      let isClosed = false;
+      const safeEnqueue = (event: string, data: any) => {
+        if (isClosed) return;
+        try { controller.enqueue(encoder.encode(serializeEvent(event, data))); } catch { isClosed = true; }
+      };
+      const safeClose = () => {
+        if (isClosed) return;
+        try { controller.close(); } catch {}
+        isClosed = true;
+      };
       jobId = crypto.randomUUID();
-      registerJob(jobId, child);
-      controller.enqueue(encoder.encode(serializeEvent('download/job', { jobId })));
+      const childEnv = { ...env, JOB_ID: jobId, JOB_TYPE: 'download' } as NodeJS.ProcessEnv;
+      child = spawn(cmd, args, { cwd: repoRoot, env: childEnv });
+      safeEnqueue('download/job', { jobId });
       // Track run
       createRun({ id: jobId, type: 'download', status: 'running', startedAt: new Date().toISOString(), batchSize: batchSize ? parseInt(String(batchSize), 10) : undefined, concurrency: concurrency ? parseInt(String(concurrency), 10) : undefined, logs: [] } as any);
 
@@ -63,14 +72,26 @@ export async function GET(req: NextRequest) {
         try {
           const obj = JSON.parse(msg);
           if (obj && obj.event && typeof obj.event === 'string' && obj.event.startsWith('download/')) {
-            controller.enqueue(encoder.encode(serializeEvent(obj.event, obj)));
+            safeEnqueue(obj.event, obj);
+            if (jobId) {
+              if (obj.event === 'download/start') {
+                updateRun(jobId, { total: obj.total } as any);
+              } else if (obj.event === 'download/progress') {
+                updateRun(jobId, { downloadedCount: obj.downloadedCount, total: obj.total ?? undefined } as any);
+              } else if (obj.event === 'download/done') {
+                updateRun(jobId, { downloadedCount: obj.downloadedCount, total: obj.total ?? undefined } as any);
+              }
+            }
             return;
           }
         } catch (_) {
           // Not JSON, forward as log
         }
-        if (jobId) appendLog(jobId, msg);
-        controller.enqueue(encoder.encode(serializeEvent('log', { message: msg })));
+        // Only forward curated download logs or errors
+        if (/^\[download\]/.test(msg) || /error/i.test(msg)) {
+          if (jobId) appendLog(jobId, msg);
+          safeEnqueue('log', { message: msg });
+        }
       };
 
       if (child.stdout) {
@@ -87,23 +108,20 @@ export async function GET(req: NextRequest) {
       }
 
       child.on('error', (err) => {
-        controller.enqueue(encoder.encode(serializeEvent('download/error', { message: err?.message || String(err) })));
+        safeEnqueue('download/error', { message: err?.message || String(err) });
         if (jobId) updateRun(jobId, { status: 'failed', errorMessage: err?.message || String(err) } as any);
       });
 
       child.on('close', (code) => {
         if (jobId) updateRun(jobId, { status: code === 0 ? 'completed' : 'failed', endedAt: new Date().toISOString(), exitCode: code || 0 } as any);
         if (jobId) unregisterJob(jobId);
-        controller.enqueue(encoder.encode(serializeEvent('download/exit', { code })));
-        try { controller.close(); } catch {}
+        safeEnqueue('download/exit', { code });
+        safeClose();
       });
     },
     cancel() {
-      if (child && jobId) {
-        try { child.kill('SIGTERM'); } catch {}
-        unregisterJob(jobId);
-        updateRun(jobId, { status: 'canceled', endedAt: new Date().toISOString() } as any);
-      }
+      // Client disconnected: do NOT kill the job. Let it continue in background.
+      // Stream will end naturally. A user can explicitly stop via /api/jobs/kill.
     }
   });
 

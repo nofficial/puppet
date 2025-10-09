@@ -36,7 +36,7 @@ export async function GET(req: NextRequest) {
   const repoRoot = path.resolve(process.cwd(), '..');
   const cmd = process.execPath;
   const args = ['src/extractLinks.js'];
-  const env = {
+  const baseEnv = {
     ...process.env,
     SUBCATEGORY_PAGE: String(page),
     HEADLESS: 'true',
@@ -48,13 +48,24 @@ export async function GET(req: NextRequest) {
 
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
+      let isClosed = false;
+      const safeEnqueue = (event: string, data: any) => {
+        if (isClosed) return;
+        try { controller.enqueue(encoder.encode(serializeEvent(event, data))); } catch { isClosed = true; }
+      };
+      const safeClose = () => {
+        if (isClosed) return;
+        try { controller.close(); } catch {}
+        isClosed = true;
+      };
       // Send a start event
-      controller.enqueue(encoder.encode(serializeEvent('extract/start', { page })));
+      safeEnqueue('extract/start', { page });
 
-      child = spawn(cmd, args, { cwd: repoRoot, env });
       jobId = crypto.randomUUID();
+      const env = { ...baseEnv, JOB_ID: jobId, JOB_TYPE: 'extract' } as NodeJS.ProcessEnv;
+      child = spawn(cmd, args, { cwd: repoRoot, env });
       registerJob(jobId, child);
-      controller.enqueue(encoder.encode(serializeEvent('extract/job', { jobId })));
+      safeEnqueue('extract/job', { jobId });
       // Track run in memory
       createRun({
         id: jobId,
@@ -71,7 +82,7 @@ export async function GET(req: NextRequest) {
         try {
           const obj = JSON.parse(msg);
           if (obj && obj.event && typeof obj.event === 'string' && obj.event.startsWith('extract/')) {
-            controller.enqueue(encoder.encode(serializeEvent(obj.event, obj)));
+            safeEnqueue(obj.event, obj);
             if (jobId) {
               if (obj.event === 'extract/progress') {
                 updateRun(jobId, {
@@ -95,8 +106,11 @@ export async function GET(req: NextRequest) {
         } catch (_) {
           // Not JSON, forward as a log event
         }
-        if (jobId) appendLog(jobId, msg);
-        controller.enqueue(encoder.encode(serializeEvent('log', { message: msg })));
+        // Only forward curated extract logs or errors
+        if (/^\[extract\]/.test(msg) || /error/i.test(msg)) {
+          if (jobId) appendLog(jobId, msg);
+          safeEnqueue('log', { message: msg });
+        }
       };
 
       if (child.stdout) {
@@ -113,24 +127,20 @@ export async function GET(req: NextRequest) {
       }
 
       child.on('error', (err) => {
-        controller.enqueue(encoder.encode(serializeEvent('extract/error', { message: err?.message || String(err) })));
+        safeEnqueue('extract/error', { message: err?.message || String(err) });
         if (jobId) updateRun(jobId, { status: 'failed', errorMessage: err?.message || String(err) } as any);
       });
 
       child.on('close', (code) => {
         if (jobId) updateRun(jobId, { status: code === 0 ? 'completed' : 'failed', endedAt: new Date().toISOString(), exitCode: code || 0 } as any);
         if (jobId) unregisterJob(jobId);
-        controller.enqueue(encoder.encode(serializeEvent('extract/exit', { code })));
-        try { controller.close(); } catch {}
+        safeEnqueue('extract/exit', { code });
+        safeClose();
       });
     },
     cancel() {
-      // Client disconnected: kill the job
-      if (child && jobId) {
-        try { child.kill('SIGTERM'); } catch {}
-        unregisterJob(jobId);
-        updateRun(jobId, { status: 'canceled', endedAt: new Date().toISOString() } as any);
-      }
+      // Client disconnected: do NOT kill the job. Let it continue in background.
+      // Stream will end naturally. A user can explicitly stop via /api/jobs/kill.
     },
   });
 

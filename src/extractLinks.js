@@ -5,6 +5,8 @@ const path = require('path');
 const puppeteer = require('puppeteer');
 const { db, pool } = require('./db/client');
 const { eq } = require('drizzle-orm');
+const { buildLogger } = require('./logging/logger');
+const { log } = require('console');
 
 async function launchHeadful() {
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pptr-profile-'));
@@ -125,7 +127,8 @@ async function main() {
     url: 'https://mmsdose.live/',
   };
   const SUBCATEGORY_PAGE = parseInt(process.env.SUBCATEGORY_PAGE || '1', 10);
-    
+  
+  const logger = buildLogger({ jobId: process.env.JOB_ID, jobType: process.env.JOB_TYPE || 'extract' });
 
   // Load schema (ESM) and define DB helpers
   const { categories, subcategories, videoPages, videoParts } = await import('./db/schema.mjs');
@@ -192,11 +195,7 @@ async function main() {
   page.setDefaultNavigationTimeout(120000);
   page.setDefaultTimeout(120000);
 
-  page.on('console', msg => {
-    const text = msg.text();
-    // Pipe page console out to node console
-    console.log(text);
-  });
+  // Reduce noise: do not pipe page console directly. We'll log curated messages from Node below.
 
   // Inject helpers to every frame
   await page.evaluateOnNewDocument(buildHelpers());
@@ -206,6 +205,9 @@ async function main() {
   } else {
     await page.goto('about:blank');
   }
+
+  // Curated log: start of extraction
+  try { logger.info(`[extract] Starting extraction for subcategory page ${SUBCATEGORY_PAGE}`); } catch (_) {}
 
   // Iterate through all category names
 
@@ -246,10 +248,12 @@ async function main() {
 
   // lets loop through all categories and subcategories and go to each link and extract links
   const allVideoPages = [];
-  const categoryLimit = parseInt(process.env.CATEGORY_LIMIT || '3', 10);
+  const categoryLimit = parseInt(process.env.CATEGORY_LIMIT || '2', 10);
   const catsToProcess = categoryLimit > 0 ? cats.slice(0, categoryLimit) : cats;
   for (let cat of catsToProcess) {
     for (let subCat of cat.subCats) {
+      // Curated log: listing subcategory
+      try { logger.info(`[extract] Listing subcategory: ${cat.title} / ${subCat.title} — page ${SUBCATEGORY_PAGE}`); } catch (_) {}
       // Append /page/{page}/ when provided
       const pageSuffix = SUBCATEGORY_PAGE > 1 ? (subCat.link.endsWith('/') ? `page/${SUBCATEGORY_PAGE}/` : `/page/${SUBCATEGORY_PAGE}/`) : '';
       const subPageUrl = pageSuffix ? (subCat.link.endsWith('/') ? `${subCat.link}${pageSuffix}` : `${subCat.link}/${pageSuffix}`) : subCat.link;
@@ -265,6 +269,8 @@ async function main() {
         })
         return links;  
       })
+      // Curated log: count of videos found in this subcategory page
+      try { logger.info(`[extract] Found ${videoLinks.length} videos in subcategory: ${subCat.title}`); } catch (_) {}
       const subId = subcatIdByUrl.get(subCat.link);
       for (const v of videoLinks) {
         try {
@@ -279,7 +285,8 @@ async function main() {
             try { console.log(JSON.stringify({ event: 'extract/progress', phase: 'listing', newPagesInserted, pagesToExtract, extractedCount })); } catch (_) {}
           }
         } catch (e) {
-          console.error('DB error persisting video page', v && v.link, e && (e.message || e));
+          console.error(e);
+          logger.error(`[extract] DB error persisting video page ${v && v.link ? v.link : ''}: ${e && (e.message || e)}`);
         }
       }
     }
@@ -316,6 +323,8 @@ async function main() {
     }
   }
   try { console.log(JSON.stringify({ event: 'extract/done', newPagesInserted, pagesToExtract, extractedCount })); } catch (_) {}
+  // Curated log: final summary
+  try { logger.info(`[extract] Finished. New=${newPagesInserted} ToExtract=${pagesToExtract} Extracted=${extractedCount}`); } catch (_) {}
   
 
   if (args.selector) {
@@ -345,7 +354,12 @@ main()
     try { await pool.end(); } catch (_) {}
   })
   .catch(async err => {
-    console.error('Error:', err && (err.stack || err.message || err));
+    try {
+      const logger = buildLogger({ jobId: process.env.JOB_ID, jobType: process.env.JOB_TYPE || 'extract' });
+      logger.error(`[extract] Fatal error: ${err && (err.stack || err.message || err)}`);
+    } catch (_) {
+      // ignore
+    }
     try { await pool.end(); } catch (_) {}
     process.exit(1);
   });

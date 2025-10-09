@@ -29,6 +29,8 @@ export default function JobDetailPage() {
   const id = params?.id as string;
   const [run, setRun] = useState<Run | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [dbLines, setDbLines] = useState<string[]>([]);
+  const [lastLogId, setLastLogId] = useState<number | null>(null);
 
   const load = async () => {
     try {
@@ -46,6 +48,38 @@ export default function JobDetailPage() {
     const t = setInterval(load, 2000);
     return () => clearInterval(t);
   }, [id]);
+
+  useEffect(() => {
+    let mounted = true;
+    const fetchLogs = async () => {
+      if (!id) return;
+      try {
+        const url = new URL(`/api/jobs/${id}/logs`, window.location.origin);
+        if (lastLogId) url.searchParams.set('afterId', String(lastLogId));
+        url.searchParams.set('limit', '200');
+        const res = await fetch(url.toString());
+        const json = await res.json();
+        if (!res.ok) throw new Error(json?.error || res.statusText);
+        const rows: Array<{ id: number; level: string; message: string; createdAt: string }>= json.logs || [];
+        if (rows.length === 0) return;
+        const newLines = rows.map((r) => {
+          const ts = new Date(r.createdAt).toLocaleTimeString();
+          return `[${ts}] [${r.level}] ${r.message}`;
+        });
+        if (!mounted) return;
+        setDbLines((prev) => {
+          const merged = prev.concat(newLines);
+          return merged.length > 500 ? merged.slice(merged.length - 500) : merged;
+        });
+        setLastLogId(rows[rows.length - 1].id);
+      } catch (e) {
+        // swallow errors; UI still shows in-memory run logs
+      }
+    };
+    fetchLogs();
+    const t = setInterval(fetchLogs, 2000);
+    return () => { mounted = false; clearInterval(t); };
+  }, [id, lastLogId]);
 
   if (error) return <p className="text-sm text-red-400">{error}</p>;
   if (!run) return <p className="text-sm text-neutral-400">Loading…</p>;
@@ -82,7 +116,7 @@ export default function JobDetailPage() {
             {run.errorMessage && <Badge className="bg-red-900/50">{run.errorMessage}</Badge>}
           </div>
           <div className="mt-4">
-            <LogPanel title="Logs" lines={run.logs || []} />
+            <LogPanel title="DB Logs" lines={dbLines} />
           </div>
         </CardContent>
       </Card>

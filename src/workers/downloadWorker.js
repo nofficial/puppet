@@ -7,6 +7,7 @@ const puppeteer = require('puppeteer');
 const { sql, eq } = require('drizzle-orm');
 const { db, pool } = require('../db/client');
 const { downloadJWToFile } = require('../i2');
+const { buildLogger } = require('../logging/logger');
 
 async function ensureDir(dir) {
   await fs.promises.mkdir(dir, { recursive: true }).catch(() => {});
@@ -56,15 +57,40 @@ async function markFailed(id, message) {
 
 async function processItem(item, outDir, browser, counters) {
   const outFile = path.join(outDir, `vpart_${item.id}_${Date.now()}.mp4`);
+  // Fetch metadata for nicer logs
+  let pageTitle = '';
+  let subcategoryTitle = '';
   try {
+    const { videoPages, subcategories } = await import('../db/schema.mjs');
+    const rows = await db
+      .select({ pageTitle: videoPages.title, subTitle: subcategories.title })
+      .from(videoPages)
+      .leftJoin(subcategories, eq(subcategories.id, videoPages.subcategoryId))
+      .where(eq(videoPages.id, item.video_page_id));
+    if (rows && rows[0]) {
+      pageTitle = rows[0].pageTitle || '';
+      subcategoryTitle = rows[0].subTitle || '';
+    }
+  } catch (_) {}
+
+  const logger = buildLogger({ jobId: process.env.JOB_ID, jobType: process.env.JOB_TYPE || 'download' });
+  logger.info(`[download] Start item ${item.id}${pageTitle ? ` — ${pageTitle}` : ''}${subcategoryTitle ? ` (${subcategoryTitle})` : ''}`);
+
+  try {
+    let lastPct = -1;
     await downloadJWToFile(item.url, outFile, {
       browser,
       concurrency: parseInt(process.env.DOWNLOAD_CONCURRENCY || '4', 10),
       onProgress: (e) => {
-        if (e.type === 'segment') {
-          if (e.index % 25 === 0) console.log(`[worker] ${item.id} segment ${e.index}/${e.total}`);
+        if (e.type === 'segment' && e.total) {
+          const pct = Math.floor(((e.index || 0) / e.total) * 100);
+          // Throttle logs to every 10%
+          if (pct >= lastPct + 10) {
+            lastPct = pct;
+            logger.info(`[download] ${item.id} ${pct}% (${e.index}/${e.total})`);
+          }
         } else if (e.type === 'merge') {
-          console.log(`[worker] ${item.id} merging -> ${e.path}`);
+          logger.info(`[download] ${item.id} merging -> ${e.path}`);
         }
       }
     });
@@ -75,9 +101,9 @@ async function processItem(item, outDir, browser, counters) {
       counters.downloadedCount += 1;
       try { console.log(JSON.stringify({ event: 'download/progress', downloadedCount: counters.downloadedCount, total: counters.total })); } catch (_) {}
     }
-    console.log(`[worker] Completed ${item.id} -> ${outFile}`);
+    logger.info(`[download] Completed ${item.id}${pageTitle ? ` — ${pageTitle}` : ''} -> ${outFile}`);
   } catch (err) {
-    console.error(`[worker] Failed ${item.id}:`, err && (err.stack || err.message || err));
+    logger.error(`[download] Failed ${item.id}${pageTitle ? ` — ${pageTitle}` : ''}: ${err && (err.stack || err.message || err)}`);
     await markFailed(item.id, err && (err.message || String(err)));
   }
 }
@@ -91,12 +117,17 @@ async function main() {
 
   const items = await claimPending(batchSize);
   if (!items || items.length === 0) {
-    console.log('[worker] No pending video parts found.');
+    const logger = buildLogger({ jobId: process.env.JOB_ID, jobType: process.env.JOB_TYPE || 'download' });
+    logger.info('[download] No pending video parts found.');
     return;
   }
 
   const counters = { total: items.length, downloadedCount: 0 };
   try { console.log(JSON.stringify({ event: 'download/start', total: counters.total })); } catch (_) {}
+  {
+    const logger = buildLogger({ jobId: process.env.JOB_ID, jobType: process.env.JOB_TYPE || 'download' });
+    logger.info(`[download] Starting batch: ${counters.total} item(s) (batchSize=${batchSize} concurrency=${concurrency})`);
+  }
 
   let browser;
   try {
@@ -130,6 +161,10 @@ async function main() {
   }
 
   try { console.log(JSON.stringify({ event: 'download/done', total: counters.total, downloadedCount: counters.downloadedCount })); } catch (_) {}
+  {
+    const logger = buildLogger({ jobId: process.env.JOB_ID, jobType: process.env.JOB_TYPE || 'download' });
+    logger.info(`[download] Finished batch: ${counters.downloadedCount}/${counters.total} completed`);
+  }
 }
 
 if (require.main === module) {

@@ -22,6 +22,8 @@ export default function ExtractAdminPage() {
   const extractEsRef = useRef<EventSource | null>(null);
   const [extractJobId, setExtractJobId] = useState<string | null>(null);
   const [extractLogs, setExtractLogs] = useState<string[]>([]);
+  const [extractDbLines, setExtractDbLines] = useState<string[]>([]);
+  const [extractLastLogId, setExtractLastLogId] = useState<number | null>(null);
 
   const [download, setDownload] = useState<DownloadProgress>({});
   const [downloadRunning, setDownloadRunning] = useState(false);
@@ -34,6 +36,18 @@ export default function ExtractAdminPage() {
       extractEsRef.current?.close();
       downloadEsRef.current?.close();
     };
+  }, []);
+
+  // On mount, try to reattach to a running extract job (persisted in localStorage)
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem('extractJobId');
+      if (saved) {
+        setExtractJobId(saved);
+        setExtractRunning(true);
+        setStatus('Reattached to running extract job.');
+      }
+    } catch {}
   }, []);
 
   const submit = async (e: React.FormEvent) => {
@@ -72,6 +86,7 @@ export default function ExtractAdminPage() {
     };
     es.addEventListener('extract/job', (ev: any) => {
       try { const data = JSON.parse((ev as MessageEvent).data); setExtractJobId(data.jobId || null); } catch {}
+      try { const data = JSON.parse((ev as MessageEvent).data); if (data?.jobId) localStorage.setItem('extractJobId', data.jobId); } catch {}
     });
     es.addEventListener('extract/progress', (ev: any) => {
       try {
@@ -92,12 +107,14 @@ export default function ExtractAdminPage() {
       setExtractRunning(false);
       setStatus('Extraction finished.');
       setExtractJobId(null);
+      try { localStorage.removeItem('extractJobId'); } catch {}
       es.close();
     });
     es.addEventListener('extract/error', () => {
       setExtractRunning(false);
       setStatus('Extraction error.');
       setExtractJobId(null);
+      try { localStorage.removeItem('extractJobId'); } catch {}
       es.close();
     });
     es.onmessage = onProgress;
@@ -121,8 +138,79 @@ export default function ExtractAdminPage() {
       setStatus(`Stop failed: ${e?.message || e}`);
     } finally {
       setExtractJobId(null);
+      try { localStorage.removeItem('extractJobId'); } catch {}
     }
   };
+
+  // If we have an extractJobId, poll DB logs incrementally
+  useEffect(() => {
+    if (!extractJobId) return;
+    let mounted = true;
+    const tick = async () => {
+      try {
+        const url = new URL(`/api/jobs/${extractJobId}/logs`, window.location.origin);
+        if (extractLastLogId) url.searchParams.set('afterId', String(extractLastLogId));
+        url.searchParams.set('limit', '200');
+        const res = await fetch(url.toString());
+        const json = await res.json();
+        if (!res.ok) throw new Error(json?.error || res.statusText);
+        const rows: Array<{ id: number; level: string; message: string; createdAt: string }> = json.logs || [];
+        if (!mounted || rows.length === 0) return;
+        const newLines = rows.map((r) => {
+          const ts = new Date(r.createdAt).toLocaleTimeString();
+          return `[${ts}] [${r.level}] ${r.message}`;
+        });
+        setExtractDbLines((prev) => {
+          const merged = prev.concat(newLines);
+          return merged.length > 500 ? merged.slice(merged.length - 500) : merged;
+        });
+        setExtractLastLogId(rows[rows.length - 1].id);
+      } catch {}
+    };
+    const t = setInterval(tick, 2000);
+    tick();
+    return () => { mounted = false; clearInterval(t); };
+  }, [extractJobId, extractLastLogId]);
+
+  // If we have an extractJobId, poll job progress snapshot
+  useEffect(() => {
+    if (!extractJobId) return;
+    let mounted = true;
+    const tick = async () => {
+      try {
+        const res = await fetch(`/api/jobs/${extractJobId}`);
+        const json = await res.json();
+        if (!mounted) return;
+        if (!res.ok) {
+          if (res.status === 404) {
+            setStatus('Previous extract job not found. It may have finished or been cleared.');
+            setExtractRunning(false);
+            setExtractJobId(null);
+            try { localStorage.removeItem('extractJobId'); } catch {}
+          }
+          return;
+        }
+        const run = json.run;
+        if (run) {
+          setExtract((prev) => ({
+            ...prev,
+            phase: prev.phase,
+            newPagesInserted: run.newPagesInserted ?? prev.newPagesInserted,
+            pagesToExtract: run.pagesToExtract ?? prev.pagesToExtract,
+            extractedCount: run.extractedCount ?? prev.extractedCount,
+          }));
+          if (run.status !== 'running') {
+            setStatus('Extraction finished.');
+            setExtractRunning(false);
+            try { localStorage.removeItem('extractJobId'); } catch {}
+          }
+        }
+      } catch {}
+    };
+    const t = setInterval(tick, 2000);
+    tick();
+    return () => { mounted = false; clearInterval(t); };
+  }, [extractJobId]);
 
   const runDownload = async () => {
     setStatus('Starting download…');
@@ -250,7 +338,7 @@ export default function ExtractAdminPage() {
             </div>
           </form>
           <div className="mt-4">
-            <LogPanel title="Extractor Logs" lines={extractLogs} />
+            <LogPanel title="Extractor Logs" lines={[...extractDbLines, ...extractLogs]} />
           </div>
         </CardContent>
       </Card>
