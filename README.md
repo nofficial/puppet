@@ -55,19 +55,19 @@ Key environment wiring:
 Build and run the stack:
 
 ```bash
-docker compose up -d --build
+docker-compose up -d --build
 ```
 
 Inspect logs:
 
 ```bash
-docker compose logs -f
+docker-compose logs -f
 ```
 
 Stop the stack:
 
 ```bash
-docker compose down
+docker-compose down
 ```
 
 Access the web UI:
@@ -202,11 +202,36 @@ Configuration via `.env`:
    pm2 startup
    ```
 
-### Docker Deployment
+### Architecture Compatibility
 
-1. Build and start the stack: `docker compose up -d --build`
-2. View logs: `docker compose logs -f`
-3. Stop: `docker compose down`
+This application automatically detects the system architecture and uses the appropriate browser:
+
+- **AMD64/x86_64 systems**: Uses Google Chrome stable for full compatibility
+- **ARM64 systems** (Apple Silicon, ARM VPS): Uses Chromium browser since Google Chrome stable doesn't provide ARM64 binaries for Linux
+
+The Docker containers will automatically:
+- Install Google Chrome on AMD64 systems
+- Install Chromium on ARM64 systems
+- Set the correct `PUPPETEER_EXECUTABLE_PATH` environment variable
+- Both browsers provide equivalent functionality for Puppeteer automation
+
+### Docker Commands
+
+**Note**: Since this project uses `version: '3.9'` in `docker-compose.yml`, use `docker-compose` (with hyphen):
+
+```bash
+# Build and start
+docker-compose up -d --build
+
+# View logs
+docker-compose logs -f
+
+# Stop services
+docker-compose down
+
+# Rebuild containers
+docker-compose build --no-cache
+```
 
 ## Web UI Development and Scripts (from repo root)
 
