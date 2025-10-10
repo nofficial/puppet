@@ -29,6 +29,9 @@ RUN apt-get update && apt-get install -y wget gnupg ca-certificates curl ffmpeg 
 ENV NODE_ENV=production \
     PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true
 
+# Create app directory
+WORKDIR /usr/src/app
+
 # Copy package files
 COPY package*.json ./
 
